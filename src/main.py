@@ -13,7 +13,7 @@ load_dotenv()
 
 from scraper import scrape_source
 from classifier import tag_event, is_recurring, clean_title, drop_repeated_titles
-from digest import build_digest, within_window
+from digest import build_digest, in_scope
 
 DEBUG = os.environ.get("DEBUG") == "1"
 logging.basicConfig(level=logging.DEBUG if DEBUG else logging.INFO,
@@ -58,7 +58,18 @@ def process_source(source):
             "source": source["name"],
             "category": source["category"],
             "tags": tag_event(title, desc),
+            # Optional: set by sources that know an event's full span
+            # (exhibitions, multi-day series) or its physical venue.
+            "end_date": ev.get("end_date"),
+            "ongoing": bool(ev.get("ongoing")),
+            "venue": ev.get("venue"),
         })
+
+    # Venue programmes (club nights, a weekly flamenco show) legitimately
+    # repeat the same title on many dates, so the "same title on several
+    # dates = recurring community meetup" filter must not apply to them.
+    if source.get("keep_repeats"):
+        return out
     return drop_repeated_titles(out)
 
 
@@ -83,7 +94,9 @@ def main():
     # A hosted reference page should always show the full current picture —
     # not just what's new since the last run — so every event in the
     # window is included every time, with no seen/unseen tracking.
-    windowed_events = [e for e in all_events if within_window(e["date"])]
+    # Ongoing items (exhibitions) count if their run overlaps the window,
+    # even though their start date is in the past.
+    windowed_events = [e for e in all_events if in_scope(e)]
 
     html, count = build_digest(windowed_events)
 

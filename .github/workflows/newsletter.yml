@@ -3,7 +3,7 @@ name: Valencia Events Page
 on:
   schedule:
     - cron: "0 7 * * 1"  # every Monday 07:00 UTC
-  workflow_dispatch: 
+  workflow_dispatch: {}
 
 permissions:
   contents: write
@@ -26,6 +26,7 @@ jobs:
       - name: Build the events page
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}   # optional repo variable; default is set in llm_extractor.py
         run: python src/main.py
 
       - name: Commit updated page

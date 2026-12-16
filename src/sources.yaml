@@ -44,6 +44,25 @@ sources:
   - name: Museo de Bellas Artes
     url: https://museobellasartesvalencia.gva.es/es/actividades
     category: museum
+  # Exhibitions go to the page's "Ongoing now" section; dated activities
+  # (talks, concerts, openings) are listed by day.
+  - name: IVAM - Exposiciones
+    url: https://ivam.es/es/exposiciones/
+    category: museum
+    parser: ivam_exhibitions
+  - name: IVAM - Actividades
+    url: https://ivam.es/es/actividades/
+    category: museum
+    parser: ivam_activities
+  - name: Fundación Bancaja
+    url: https://www.fundacionbancaja.es/exposiciones/
+    category: museum
+    parser: bancaja_exhibitions
+  - name: Consorci de Museus (Centre del Carme)
+    url: https://www.consorcimuseus.gva.es/
+    category: museum
+    parser: consorci_exhibitions
+    only_venues: ["Centre del Carme"]
   - name: Bombas Gens Centre d'Arts
     url: https://www.bombasgens.com/agenda/
     category: museum
@@ -52,12 +71,39 @@ sources:
   - name: Palau de la Musica
     url: https://palauvalencia.com/programacio-i-vendes/
     category: music
+  - name: Roig Arena
+    url: https://www.roigarena.com/es/eventos/
+    category: music
+    keep_repeats: true   # a run of shows / basketball home games repeat by design
+  - name: Radio City
+    url: https://radiocityvalencia.es/agenda/
+    category: music
+    parser: radiocity_agenda
+    keep_repeats: true   # the Tuesday flamenco show is a dated session each week
   - name: Palau de les Arts
     url: https://www.lesarts.com/en/programme.html
     category: music
   - name: Matisse Club
     url: https://www.matisseclub.com/programacion.html
     category: music
+
+  # Club nights, via Discoruta's weekly listing. Only the clubs named here are
+  # taken: the site lists ~80 commercial club nights a week across ~20 venues.
+  # Add a club by adding its slug from discoruta.com/discotecas/<slug>/.
+  - name: Valencia clubs
+    url: https://www.discoruta.com/discotecas/valencia/
+    category: nightlife
+    parser: discoruta_clubs
+    keep_repeats: true
+    venues:
+      - la-3-club-valencia
+      - play-club-valencia
+  # Clubs that publish on Xceed instead (any Xceed club page works here).
+  - name: Miniclub
+    url: https://xceed.me/en/valencia/club/miniclub
+    category: nightlife
+    parser: xceed_club
+    keep_repeats: true
 
   # Cabanyal / Canyamelar
   - name: Teatre El Musical (TEM)
@@ -123,8 +169,9 @@ sources:
 
   # Universities
   - name: Universitat de Valencia
-    url: https://www.uv.es/uvweb/universitat/es/agenda
+    url: https://www.uv.es/uvweb/universitat/ca/agenda-uv-1285851282125/Esdeveniment.html?p2=0&p3=mes
     category: university
+    parser: uv_agenda
   - name: Universitat Politecnica de Valencia
     url: https://www.upv.es/pls/oalu/sic_age.AgendaUPV
     category: university
@@ -164,8 +211,9 @@ sources:
     url: https://www.institutfrancais.es/valencia/eventos/
     category: consulate
   - name: Instituto Confucio Valencia
-    url: https://www.uv.es/uvweb/instituto-confucio-uv/es/-1285922222423/Esdeveniment.html?p2=0&p3=dia
+    url: https://www.uv.es/uvweb/instituto-confucio-uv/es/-1285922222423/Esdeveniment.html?p2=0&p3=mes
     category: consulate
+    parser: uv_agenda
   - name: Instituto Camoes Valencia
     url: https://www.instituto-camoes.pt/en/component/dpcalendar/location/446
     category: consulate
@@ -175,6 +223,10 @@ sources:
     url: https://startupvalencia.org/events-calendar/
     category: startup
     llm_extract: true
+  - name: CEEI València
+    url: https://ceeivalencia.emprenemjunts.es/?op=130&id=71
+    category: startup
+    parser: ceei_agenda
   - name: Valencia Digital Summit
     url: https://vds.tech/
     category: startup

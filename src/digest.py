@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from html import escape
 from datetime import datetime, timedelta, timezone
 
 try:
@@ -49,6 +50,7 @@ CATEGORY_LABELS = {
     "consulate": "🌍 Consulates & Cultural Associations",
     "startup": "🚀 Startup & Professional",
     "community": "🤝 Community",
+    "nightlife": "🌙 Nightlife",
 }
 
 WEEKDAY_NAMES = [
@@ -92,6 +94,25 @@ def within_window(date: datetime, days: int = 14) -> bool:
     return today <= date.date() <= today + timedelta(days=days)
 
 
+def overlaps_window(start: datetime, end: datetime | None, days: int = 14) -> bool:
+    """Whether an ongoing item (e.g. an exhibition) is open at any point in
+    the next `days` days — it may have started long ago, or open later in
+    the window."""
+
+    today = datetime.now().date()
+    last = normalize_datetime(end).date() if end else normalize_datetime(start).date()
+    return normalize_datetime(start).date() <= today + timedelta(days=days) and last >= today
+
+
+def in_scope(event: dict, days: int = 14) -> bool:
+    """Single place that decides whether an event belongs on the page:
+    dated events by their start date, ongoing items by overlap."""
+
+    if event.get("ongoing"):
+        return overlaps_window(event["date"], event.get("end_date"), days)
+    return within_window(event["date"], days)
+
+
 def format_date(dt: datetime) -> str:
 
     if dt.hour == 0 and dt.minute == 0:
@@ -118,7 +139,7 @@ def format_generated_at() -> str:
 # Page shell — opens/closes the outer email wrapper and rounded card
 # ----------------------------------------------------------------------
 
-def html_header(count: int) -> list[str]:
+def html_header(count: int, ongoing_count: int = 0) -> list[str]:
 
     return [
         "<html>",
@@ -158,7 +179,9 @@ def html_header(count: int) -> list[str]:
         "Valencia Events</h1>",
         f"<p style='margin:0 0 10px 0;font-size:14px;color:{COLOR_MUTED};'>",
         f"<span style='color:{COLOR_ORANGE};font-weight:bold;'>{count}</span> "
-        "upcoming non-recurring events in the next 14 days",
+        "upcoming non-recurring events in the next 14 days"
+        + (f", plus <span style='color:{COLOR_ORANGE};font-weight:bold;'>"
+           f"{ongoing_count}</span> ongoing exhibitions" if ongoing_count else ""),
         "</p>",
         # This page only regenerates weekly, so it needs to say when —
         # otherwise a visitor has no way to tell a stale page from a
@@ -184,26 +207,30 @@ def html_footer() -> list[str]:
         "</table>",  # inner card
         "</td></tr>",
         "</table>",  # outer wrapper
-        # The page only regenerates weekly, so by midweek the list still
-        # starts on the generation day — jump straight to today's section
-        # (or the nearest upcoming one) instead of leaving already-elapsed
-        # days at the top for a visitor to scroll past.
+        # The page only regenerates weekly, so by midweek the list would
+        # still start on the generation day. Hide days (and ongoing items)
+        # that have already passed instead of scrolling past them — that
+        # keeps the "Ongoing" section above the dated list reachable, which
+        # a scroll-to-today jump would have skipped over. Without JS
+        # everything simply stays visible.
         "<script>",
         "(function () {",
         "  function pad(n) { return String(n).padStart(2, '0'); }",
         "  var now = new Date();",
         "  var today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());",
-        "  var target = document.getElementById('day-' + today);",
-        "  if (!target) {",
-        "    var upcoming = Array.prototype.slice.call(document.querySelectorAll('[id^=\"day-\"]'))",
-        "      .filter(function (el) { return el.id.slice(4) >= today; })",
-        "      .sort(function (a, b) { return a.id < b.id ? -1 : 1; });",
-        "    target = upcoming[0];",
-        "  }",
-        "  if (target) {",
-        "    var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;",
-        "    target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });",
-        "  }",
+        "  Array.prototype.forEach.call(document.querySelectorAll('[data-date]'), function (el) {",
+        "    if (el.getAttribute('data-date') < today) el.style.display = 'none';",
+        "  });",
+        "  Array.prototype.forEach.call(document.querySelectorAll('[data-end]'), function (el) {",
+        "    if (el.getAttribute('data-end') < today) el.style.display = 'none';",
+        "  });",
+        "  // Calendar links to an already-hidden day should still work.",
+        "  Array.prototype.forEach.call(document.querySelectorAll('a[href^=\"#day-\"]'), function (a) {",
+        "    a.addEventListener('click', function () {",
+        "      var group = document.querySelector('[data-date=\"' + a.getAttribute('href').slice(5) + '\"]');",
+        "      if (group) group.style.display = '';",
+        "    });",
+        "  });",
         "})();",
         "</script>",
         "</body>",
@@ -322,6 +349,126 @@ def build_calendar_grid(events, today, window_end):
 # Main builder
 # ----------------------------------------------------------------------
 
+def _card(badge_html: str, event: dict, extra_attrs: str = "") -> str:
+    """One event card: a left badge (time, or the run dates for ongoing
+    items), the linked title, then category chip and venue/source."""
+
+    category_label = CATEGORY_LABELS.get(event["category"], event["category"])
+    place = event.get("venue")
+    where = f"{escape(place)} · {escape(event['source'])}" if place else escape(event["source"])
+    url = escape(event["url"], quote=True)
+
+    return (
+        f"<div {extra_attrs} style='background:{COLOR_CARD};border:1px solid {COLOR_DIVIDER};"
+        "border-radius:12px;padding:14px 16px;margin-bottom:10px;"
+        "box-shadow:0 1px 3px rgba(51,46,39,0.06);'>"
+        "<table role='presentation' cellpadding='0' cellspacing='0' width='100%'><tr>"
+        "<td style='vertical-align:top;width:60px;padding-right:12px;'>"
+        f"{badge_html}"
+        "</td>"
+        "<td style='vertical-align:top;'>"
+        f"<a href='{url}' target='_blank' rel='noopener' "
+        f"style=\"color:{COLOR_BLUE};font-size:15px;font-weight:bold;"
+        f"text-decoration:none;font-family:{FONT_SERIF};\">"
+        f"{escape(event['title'])}</a><br>"
+        f"<span style='display:inline-block;margin-top:7px;"
+        f"background:{COLOR_BLUE_TINT};color:{COLOR_BLUE};font-size:11px;"
+        "padding:3px 9px;border-radius:10px;'>"
+        f"{escape(category_label)}</span> "
+        f"<span style='font-size:12px;color:{COLOR_MUTED};'>{where}</span>"
+        "</td>"
+        "</tr></table>"
+        "</div>"
+    )
+
+
+def _badge(text: str) -> str:
+    return (
+        f"<div style='background:{COLOR_ORANGE_TINT};color:{COLOR_ORANGE};"
+        "font-size:11px;font-weight:bold;border-radius:8px;padding:5px 2px;"
+        f"text-align:center;'>{text}</div>"
+    )
+
+
+def _ongoing_badge(event: dict, today) -> str:
+    """"Until 5 Apr" for something already open; "Opens 18 Dec" if it hasn't
+    started yet — either way, the date that matters to a visitor deciding
+    whether to go."""
+
+    start = event["date"].date()
+    end = event.get("end_date")
+    end_txt = None
+    if end:
+        end_txt = f"{end.day} {end.strftime('%b')}"
+        if end.year != today.year:
+            end_txt += f" '{str(end.year)[2:]}"
+    if start > today:
+        return _badge(f"Opens<br>{start.day} {start.strftime('%b')}")
+    return _badge(f"Until<br>{end_txt}") if end_txt else _badge("Open")
+
+
+def _section_heading(title: str, subtitle: str = "") -> str:
+    sub = (f"<div style='font-size:12px;color:{COLOR_MUTED};margin-top:2px;'>"
+           f"{escape(subtitle)}</div>") if subtitle else ""
+    return (
+        f"<div style='margin:18px 0 10px 0;padding-bottom:6px;"
+        f"border-bottom:2px solid {COLOR_BLUE};'>"
+        f"<span style=\"font-family:{FONT_SERIF};font-size:16px;font-weight:bold;"
+        f"color:{COLOR_TEXT};\">{escape(title)}</span>{sub}</div>"
+    )
+
+
+def build_ongoing_section(ongoing: list, today) -> list[str]:
+    """Exhibitions and other long-running items, ahead of the dated list.
+    Grouped by venue so e.g. everything on at IVAM reads as one block, with
+    the venue whose first item closes soonest listed first."""
+
+    if not ongoing:
+        return []
+
+    by_venue = defaultdict(list)
+    no_venue = []
+    for e in ongoing:
+        # Only a real venue earns a heading; with none, the card shows the source.
+        (by_venue[e["venue"]] if e.get("venue") else no_venue).append(e)
+
+    def closes(e):
+        return e.get("end_date") or e["date"]
+
+    for items in by_venue.values():
+        items.sort(key=lambda e: (closes(e), e["title"].lower()))
+
+    # Venues with several items get their own heading (everything on at IVAM
+    # reads as one block); venues with a single item would each add a
+    # heading for one card, so those are pooled under "Other venues" with
+    # the venue named on the card instead.
+    multi = sorted((v for v, items in by_venue.items() if len(items) > 1),
+                   key=lambda v: (closes(by_venue[v][0]), v.lower()))
+    singles = sorted([items[0] for items in by_venue.values() if len(items) == 1] + no_venue,
+                     key=lambda e: (closes(e), e["title"].lower()))
+
+    def attrs(e):
+        end = e.get("end_date")
+        return f"class='ongoing-card' data-end='{end.date().isoformat()}'" if end else "class='ongoing-card'"
+
+    def group_label(text):
+        return (f"<div style='font-size:12px;font-weight:bold;letter-spacing:.04em;"
+                f"text-transform:uppercase;color:{COLOR_MUTED};margin:14px 0 8px 0;'>"
+                f"{escape(text)}</div>")
+
+    html = [_section_heading("Ongoing now", "Exhibitions and long-running shows you can visit during this period")]
+    for venue in multi:
+        html.append(group_label(venue))
+        for e in by_venue[venue]:
+            html.append(_card(_ongoing_badge(e, today), {**e, "venue": None}, attrs(e)))
+    if singles:
+        if multi:
+            html.append(group_label("Other venues"))
+        for e in singles:
+            html.append(_card(_ongoing_badge(e, today), e, attrs(e)))
+    return html
+
+
 def build_digest(events):
     """
     Build the HTML page.
@@ -329,7 +476,8 @@ def build_digest(events):
     Returns
 
         html,
-        event_count
+        event_count   (dated events; ongoing exhibitions are listed
+                       separately and not part of this count)
     """
 
     normalized = []
@@ -339,13 +487,17 @@ def build_digest(events):
         event = event.copy()
 
         event["date"] = normalize_datetime(event["date"])
+        if event.get("end_date"):
+            event["end_date"] = normalize_datetime(event["end_date"])
 
         normalized.append(event)
+
+    ongoing = [e for e in normalized if e.get("ongoing") and in_scope(e)]
 
     upcoming = [
         e
         for e in normalized
-        if within_window(e["date"])
+        if not e.get("ongoing") and within_window(e["date"])
     ]
 
     upcoming.sort(
@@ -363,10 +515,15 @@ def build_digest(events):
     today = datetime.now().date()
     window_end = (datetime.now() + timedelta(days=14)).date()
 
-    html = html_header(len(upcoming))
+    html = html_header(len(upcoming), len(ongoing))
     html.extend(build_calendar_grid(upcoming, today, window_end))
 
     html.append(f"<tr><td class='vw-content-td' style='padding:10px 28px 4px 28px;'>")
+
+    html.extend(build_ongoing_section(ongoing, today))
+
+    if ongoing and upcoming:
+        html.append(_section_heading("Coming up", "Dated events, day by day"))
 
     # Grouped by day (not category) so the calendar's day links land on a
     # single section containing every event for that date, sorted by date —
@@ -375,6 +532,7 @@ def build_digest(events):
 
         items = grouped_by_day[day]
 
+        html.append(f"<div class='day-group' data-date='{day.isoformat()}'>")
         html.append(
             f"<div id='day-{day.isoformat()}' style='margin:18px 0 10px 0;"
             f"padding-bottom:6px;border-bottom:2px solid {COLOR_ORANGE};'>"
@@ -386,37 +544,13 @@ def build_digest(events):
 
         for event in items:
 
-            category_label = CATEGORY_LABELS.get(event["category"], event["category"])
-
             has_time = not (event["date"].hour == 0 and event["date"].minute == 0)
-            time_badge = event["date"].strftime("%H:%M") if has_time else "All day"
+            badge = _badge(event["date"].strftime("%H:%M") if has_time else "All day")
+            html.append(_card(badge, event))
 
-            html.append(
-                f"<div style='background:{COLOR_CARD};border:1px solid {COLOR_DIVIDER};"
-                "border-radius:12px;padding:14px 16px;margin-bottom:10px;"
-                "box-shadow:0 1px 3px rgba(51,46,39,0.06);'>"
-                "<table role='presentation' cellpadding='0' cellspacing='0' width='100%'><tr>"
-                "<td style='vertical-align:top;width:60px;padding-right:12px;'>"
-                f"<div style='background:{COLOR_ORANGE_TINT};color:{COLOR_ORANGE};"
-                "font-size:11px;font-weight:bold;border-radius:8px;padding:5px 2px;"
-                f"text-align:center;white-space:nowrap;'>{time_badge}</div>"
-                "</td>"
-                "<td style='vertical-align:top;'>"
-                f"<a href='{event['url']}' target='_blank' rel='noopener' "
-                f"style=\"color:{COLOR_BLUE};font-size:15px;font-weight:bold;"
-                f"text-decoration:none;font-family:{FONT_SERIF};\">"
-                f"{event['title']}</a><br>"
-                f"<span style='display:inline-block;margin-top:7px;"
-                f"background:{COLOR_BLUE_TINT};color:{COLOR_BLUE};font-size:11px;"
-                "padding:3px 9px;border-radius:10px;'>"
-                f"{category_label}</span> "
-                f"<span style='font-size:12px;color:{COLOR_MUTED};'>{event['source']}</span>"
-                "</td>"
-                "</tr></table>"
-                "</div>"
-            )
+        html.append("</div>")
 
-    if not upcoming:
+    if not upcoming and not ongoing:
 
         html.append(
             f"<p style='color:{COLOR_MUTED};'><b>No upcoming events found "

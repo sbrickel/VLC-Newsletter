@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+digest_preview.html
+.venv/
+venv/
+.playwright-libs/

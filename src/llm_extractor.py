@@ -19,11 +19,13 @@ log = logging.getLogger("llm_extractor")
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-MODEL = "llama-3.1-8b-instant"
+# Groq retires models without much notice (llama-3.1-8b-instant is gone), so
+# the model can be overridden with the GROQ_MODEL env var / repo variable.
+MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"   # empty/unset -> default
 TIMEOUT = (6, 20)
 
-# The free tier's real constraint is tokens/minute (6000 TPM for this
-# model), not a fixed requests/minute count — each call's prompt (article
+# The free tier's real constraint is tokens/minute (a few thousand TPM on
+# the free tier), not a fixed requests/minute count — each call's prompt (article
 # text + template) runs several hundred tokens, so a naive fixed interval
 # based on request count alone still hits 429s. Pace adaptively instead,
 # reading Groq's live quota headers after every response.
@@ -135,6 +137,9 @@ def _call_groq(prompt, label=""):
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0,
                     "response_format": {"type": "json_object"},
+                    # gpt-oss models "think" before answering; keep that short so
+                    # it doesn't eat the free tier's token budget.
+                    **({"reasoning_effort": "low"} if "gpt-oss" in MODEL else {}),
                 },
                 timeout=TIMEOUT,
             )

@@ -358,6 +358,30 @@ VALENCIA_ES_CONTENT_BASE = "https://www.valencia.es/cas/agenda-de-la-ciudad/-/co
 VALENCIA_ES_EVENTS_RE = re.compile(r"var\s+eventosInicio\s*=\s*(\[.*?\]);", re.S)
 
 
+_MADRID = None
+try:
+    from zoneinfo import ZoneInfo
+    _MADRID = ZoneInfo("Europe/Madrid")
+except Exception:  # pragma: no cover - tzdata missing
+    pass
+
+
+def _epoch_ms_to_date(value):
+    """valencia.es stores dates as epoch milliseconds of *Madrid-local*
+    midnight, so converting in UTC (or the server's zone) lands a day off."""
+    try:
+        ms = int(value)
+    except (TypeError, ValueError):
+        return None
+    dt = datetime.fromtimestamp(ms / 1000, _MADRID) if _MADRID else datetime.utcfromtimestamp(ms / 1000)
+    return datetime(dt.year, dt.month, dt.day)
+
+
+# Year-long "<Venue> - Programación" entries are pointers to a venue's own
+# page, not events; real exhibitions have a bounded run.
+_MAX_EXHIBITION_DAYS = 300
+
+
 def from_valencia_es_events(response_text):
     """valencia.es's agenda listing page needs no JS rendering at all — the
     full event list is already embedded as a JS array literal
@@ -382,12 +406,26 @@ def from_valencia_es_events(response_text):
         if not date or not title:
             continue
 
-        events.append({
+        ev = {
             "title": title,
             "date": date,
             "url": VALENCIA_ES_CONTENT_BASE + str(item.get("url", "")),
             "description": item.get("description") or "",
-        })
+        }
+
+        end = _epoch_ms_to_date(item.get("endDate"))
+        if end and end >= date:
+            ev["end_date"] = end
+            span = (end - date).days
+            if (item.get("categoria") or "").upper().startswith("EXPOSICION") \
+                    and 0 < span < _MAX_EXHIBITION_DAYS:
+                ev["ongoing"] = True
+                # "Exposición 'X' - MuVIM": the suffix names the venue.
+                tail = title.rsplit(" - ", 1)
+                if len(tail) == 2 and 2 < len(tail[1]) <= 40:
+                    ev["venue"] = tail[1].strip()
+
+        events.append(ev)
 
     return events
 
@@ -1150,6 +1188,19 @@ def from_meetup_valencia_discovery():
 def scrape_source(source):
     """Returns list of raw event dicts for one source config."""
     url = source["url"]
+
+    if source.get("parser"):
+        # Imported here: parsers.py itself imports fetch() from this module.
+        import parsers
+        fn = parsers.PARSERS.get(source["parser"])
+        if not fn:
+            log.error("%s: unknown parser %r", source["name"], source["parser"])
+            return []
+        try:
+            return fn(source, datetime.now().date())
+        except Exception:
+            log.exception("%s: parser %s failed", source["name"], source["parser"])
+            return []
 
     if source.get("meetup_discovery"):
         try:

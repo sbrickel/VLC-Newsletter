@@ -1,6 +1,6 @@
 # Valencia Non-Recurring Events Page
 
-Weekly GitHub Action. Scrapes ~55 sources, tags events, and rebuilds a
+Weekly GitHub Action. Scrapes ~60 sources, tags events, and rebuilds a
 static page of the next 14 days, hosted via GitHub Pages from this repo's
 `docs/` folder. No paid AI/API usage anywhere (an optional free-tier LLM
 assists a handful of prose-heavy sources — see below).
@@ -32,43 +32,49 @@ assists a handful of prose-heavy sources — see below).
    "Run workflow". The page will be live at
    `https://<your-username>.github.io/<repo-name>/`.
 
-## Known limitation — read before relying on it
-This pass fixed:
-- **403s** (CaixaForum, Bombas Gens, 24/7 Valencia, Lions Club): real browser
-  headers (Chrome UA, Accept-Language) now sent by default via a shared
-  `requests.Session`.
-- **500/502/503/504**: automatic retry with backoff (2 attempts) on the
-  session.
-- **Wrong URLs** (404/DNS failures): corrected for Visit Valencia,
-  Bombas Gens, Palau de la Música, Museo de Bellas Artes, La Marina de
-  València (was `marinavalencia.com`, real domain is
-  `lamarinadevalencia.com` — fixes Marina/Veles e Vents/Tinglado 2&4/
-  Marina Norte too), Startup Valencia (was `.es`, real domain `.org`),
-  and Valencia Digital Summit (real domain `vds.tech`).
-- **Silent crashes** (e.g. the Edem "not enough values to unpack" error):
-  each extraction strategy (JSON-LD/RSS/ICS/heuristic) is now isolated
-  in its own try/except with a full traceback logged, so one bad parse
-  no longer kills that source's results, and you can see *why* next time.
+## Dated events vs. "Ongoing now"
+Events come in two kinds, and the page shows them separately:
+- **Dated events** (a concert, a talk, an opening night) are listed by day
+  and appear in the month calendar.
+- **Ongoing exhibitions** (an exhibition open for weeks or months) go in an
+  **Ongoing now** section *above* the dated list, grouped by venue, with a
+  badge like "Until 5 Apr '27" or "Opens 20 Dec". They stay out of the
+  calendar so one long show doesn't fill every day.
 
-Still unresolved — needs a follow-up pass, since these could not be
-verified from this environment (network access here is restricted to
-package registries, not arbitrary sites):
-- Several sites (Time Out Valencia, Matisse Club, Fabrica de Hielo,
-  Mercat del Cabanyal, Base One, Mercat del Grau, Palauet d'Ayora,
-  Universidad Popular Ayora, Centro Cultural Aben Al-Abbar, ESIC,
-  UPV agenda) return 404 — the agenda page has likely moved or never
-  existed at that path; each needs its correct URL looked up.
-- DNS failures (La Mutant, Alliance Française, Dante Alighieri,
-  Instituto Confucio, Intercultural Spain, several consulates) suggest
-  the guessed domain is wrong or the org has no standalone website —
-  worth checking their Facebook/Instagram instead.
-- Generalitat Valenciana Cultura has no clean HTML agenda; use their
-  open-data feed instead: https://dadesobertes.gva.es/es/dataset/cul-agc-ivc-hist
-  (structured XML, would need a small dedicated parser).
-- Even where a source loads correctly, the generic HTML heuristic can
-  mis-parse dates on JS-heavy or unusually structured pages — run with
-  `DEBUG=1` and check the sampled title/date pairs before trusting a
-  source's output.
+A source marks an event as ongoing by adding `ongoing: True` and an
+`end_date`. Page JavaScript hides days and exhibitions that have already
+ended, so the page stays correct between the weekly rebuilds.
+
+## Dedicated parsers (`src/parsers.py`)
+Sources whose pages the generic heuristic can't read get a small dedicated
+parser, selected in `sources.yaml` with `parser: <name>`:
+
+| parser | source | notes |
+|---|---|---|
+| `ivam_exhibitions`, `ivam_activities` | IVAM | exhibitions -> ongoing; activities -> dated, with start time from the "Horario" line |
+| `bancaja_exhibitions` | Fundación Bancaja | `/exposiciones/` plus the homepage activity grid |
+| `consorci_exhibitions` | Consorci de Museus | `only_venues` keeps e.g. Centre del Carme |
+| `uv_agenda` | Universitat de València | month view; separates one-off events, exhibitions and internal notices |
+| `radiocity_agenda` | Radio City | one page per dated show |
+| `discoruta_clubs` | Discoruta | `venues:` is an allowlist of club slugs |
+| `xceed_club` | any club on Xceed (Miniclub) | renders the page with Chromium |
+| `ceei_agenda` | CEEI València | includes the province-wide events list |
+
+Other per-source options in `sources.yaml`: `keep_repeats: true` keeps a
+title that repeats on several days (clubs, venues with a run of shows),
+where normally a repeated title is treated as a recurring event and dropped.
+Spanish/Catalan/Valencian date ranges ("del 15 al 20 de marzo", "6 de gener
+de 2027") are parsed by `src/dates_es.py`.
+
+## Known gaps
+- **One-off NGO/professional events** (a demonstration, a single talk by an
+  association) usually exist only as social-media posts or PDFs, and there
+  is no page to scrape. Add the organiser as a source if it has an agenda.
+- **Blocked sites**: Time Out Valencia and CaixaForum answer 403 to scripts.
+- The generic HTML heuristic can still mis-read dates on unusual pages. Run
+  with `DEBUG=1` and check the sampled title/date pairs before trusting a
+  new source.
+- Consulates and some institutes have no usable web agenda.
 
 ## Local test
 ```
@@ -91,7 +97,13 @@ variables to set by hand.
 
 Optional: set `GROQ_API_KEY` (in a local `.env` file, or exported) to enable
 LLM-assisted date extraction for prose-heavy guide-article sources (Visit
-Valencia, Valenciabonita) — free tier at https://console.groq.com, no card
-required. Without it, those two sources fall back to the generic HTML
-heuristic, which for these particular sites produces unreliable dates (the
-real date is only in body prose, not any structured field).
+Valencia, Valenciabonita, Valencia Secreta) and the public-only check on UPV
+events — free tier at https://console.groq.com, no card required. Without
+it, those sources fall back to the generic heuristic, which is unreliable
+for them (the real date is only in body prose).
+
+Groq retires models from time to time. The model defaults to
+`openai/gpt-oss-20b` and can be changed without code edits by setting
+`GROQ_MODEL` (env var locally; in GitHub, a repo *variable* under Settings → Secrets and variables → Actions → Variables). If every LLM
+call suddenly fails with `404 ... model_not_found`, pick a current model
+from `https://api.groq.com/openai/v1/models`.
