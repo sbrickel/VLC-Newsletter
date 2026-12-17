@@ -11,6 +11,7 @@ permissions:
 jobs:
   build-page:
     runs-on: ubuntu-latest
+    timeout-minutes: 20   # a stalled run should fail, not hang for hours
     steps:
       - uses: actions/checkout@v4
 

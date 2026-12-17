@@ -20,8 +20,13 @@ log = logging.getLogger("llm_extractor")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 # Groq retires models without much notice (llama-3.1-8b-instant is gone), so
-# the model can be overridden with the GROQ_MODEL env var / repo variable.
-MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"   # empty/unset -> default
+# the preferred model can be overridden with the GROQ_MODEL env var / repo
+# variable. The free tier allows only ~100 requests per *day* per model, and
+# each model has its own allowance — so when one is used up, the run moves on
+# to the next one instead of giving up on the LLM.
+FALLBACK_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+MODELS = list(dict.fromkeys([m for m in [os.environ.get("GROQ_MODEL")] if m] + FALLBACK_MODELS))
+MODEL = MODELS[0]          # the one currently in use (advances when a quota is spent)
 TIMEOUT = (6, 20)
 
 # The free tier's real constraint is tokens/minute (a few thousand TPM on
@@ -32,9 +37,15 @@ TIMEOUT = (6, 20)
 MIN_INTERVAL = 1.0
 ESTIMATED_TOKENS_PER_CALL = 900
 MAX_RETRIES = 3
+# A rate-limit wait longer than this means the *daily* quota is spent (the
+# per-minute limits reset within a minute), so waiting it out would stall the
+# whole run; give up on the LLM for the rest of the run instead.
+MAX_RETRY_WAIT = 60  # seconds
 
 _next_allowed = 0.0
 _lock = threading.Lock()
+_quota_spent = threading.Event()   # every model's daily allowance is used up
+_calls = 0
 
 
 def _parse_duration(value):
@@ -119,38 +130,75 @@ def _pace():
         time.sleep(wait)
 
 
+def _next_model(failed):
+    """Move on from a model whose daily allowance is spent. Returns False when
+    there are none left. Safe against several threads reporting the same model."""
+    global MODEL
+    with _lock:
+        if MODEL != failed:
+            return True            # another thread already moved on
+        rest = [m for m in MODELS[MODELS.index(failed) + 1:]]
+        if not rest:
+            return False
+        MODEL = rest[0]
+        log.warning("Groq daily quota spent for %s; switching to %s", failed, MODEL)
+        return True
+
+
+def calls_made():
+    return _calls
+
+
 def _call_groq(prompt, label=""):
     """POST a prompt to Groq with adaptive pacing/retry. Returns the parsed
     JSON response body, or None on failure."""
 
+    global _calls
+
     if not GROQ_API_KEY:
         return None
 
-    for attempt in range(MAX_RETRIES):
+    short_waits = 0
+    while short_waits < MAX_RETRIES:
+        if _quota_spent.is_set():
+            return None
         _pace()
+        model = MODEL
         try:
             resp = requests.post(
                 GROQ_URL,
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
                 json={
-                    "model": MODEL,
+                    "model": model,
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0,
                     "response_format": {"type": "json_object"},
                     # gpt-oss models "think" before answering; keep that short so
                     # it doesn't eat the free tier's token budget.
-                    **({"reasoning_effort": "low"} if "gpt-oss" in MODEL else {}),
+                    **({"reasoning_effort": "low"} if "gpt-oss" in model else {}),
                 },
                 timeout=TIMEOUT,
             )
             if resp.status_code == 429:
                 retry_after = float(resp.headers.get("Retry-After", 5))
+                if retry_after > MAX_RETRY_WAIT:
+                    # Daily allowance for this model: waiting would stall the run.
+                    if _next_model(model):
+                        continue
+                    if not _quota_spent.is_set():
+                        _quota_spent.set()
+                        log.warning("Groq quota spent on every model (retry in %.0fs), skipping "
+                                    "LLM for the rest of this run: %s", retry_after, resp.text[:300])
+                    return None
+                short_waits += 1
                 _update_pacing(resp.headers, min_wait=retry_after)
-                log.info("rate limited, waiting %.1fs (attempt %d)", retry_after, attempt + 1)
+                log.info("rate limited, waiting %.1fs (attempt %d)", retry_after, short_waits)
                 time.sleep(retry_after)
                 continue
             resp.raise_for_status()
             _update_pacing(resp.headers)
+            with _lock:
+                _calls += 1
             content = resp.json()["choices"][0]["message"]["content"]
             return json.loads(content)
         except Exception:

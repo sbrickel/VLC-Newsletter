@@ -106,6 +106,11 @@ def main():
         f.write(html)
 
     log.info("wrote %s (%d events)", out_path, count)
+    try:
+        import llm_extractor
+        log.info("LLM requests this run: %d (model in use: %s)", llm_extractor.calls_made(), llm_extractor.MODEL)
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":
